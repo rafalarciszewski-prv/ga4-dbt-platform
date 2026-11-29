@@ -4,12 +4,16 @@ models:
   - name: gld_ga4__sessions_by_source
     description: >
       Sesje wg reguly z Time S.A. (Bank casow B10), 1 wiersz = 1 sesja w obrebie doby uzytkownika
-      (user_pseudo_id + event_date + numer). Wszystkie eventy uzytkownika z dnia to jeden ciag, ponad granicami sesji GA4.
-      Nowa sesja: pierwszy event dnia albo page_view z referrerem spoza wlasnych domen, z para z listy
-      gld_priority_sources albo (direct) na stronie glownej (gld_homepages), przy zmianie pary wzgledem
-      poprzedniej odslony dnia lub na pierwszej odslonie nowej sesji GA4 (wariant C). Czas przerwy nie ma znaczenia.
-      Granica doby = swiadomy kompromis (sesje sumuja sie miedzy dniami). Zrodlo: para wejscia; sesja otwarta
-      pierwszym eventem dnia dostaje zrodlo regula B z silver. ga4_session_count = ile sesji GA4 ma eventy w tej sesji.
+      (user_pseudo_id + event_date + numer). Wszystkie eventy uzytkownika z dnia to jeden ciag,
+      ponad granicami sesji GA4. Nowa sesja: pierwszy event dnia albo page_view z referrerem spoza
+      wlasnych domen, z para z listy gld_priority_sources albo (direct) na stronie glownej (gld_homepages),
+      przy zmianie pary wzgledem poprzedniej odslony dnia lub na pierwszej odslonie nowej sesji GA4
+      (wariant C). Czas przerwy nie ma znaczenia. Granica doby = swiadomy kompromis (sesje sumuja sie
+      miedzy dniami). Zrodlo: para wejscia. Sesja otwarta pierwszym eventem dnia dostaje zrodlo
+      regula B (jak w silver), liczona w gold tylko na eventach pierwszej sesji GA4 z biezacej doby:
+      doklejone pozniejsze sesje GA4 nie przypisuja zrodla, a sesja GA4 rozpoczeta przed polnoca
+      nie przenosi zrodla z poprzedniego dnia (konsekwencja granicy doby).
+      ga4_session_count = ile sesji GA4 ma eventy w tej sesji.
     columns:
       - name: session_key
         data_tests: [unique, not_null]
@@ -22,3 +26,36 @@ models:
         data_tests: [not_null]
       - name: session_revenue
         data_tests: [not_null]
+
+unit_tests:
+  - name: gld_sessions_rule_b_only_first_ga4_session
+    description: >
+      Regula B dla sesji first_event_of_day: zrodlo tylko z pierwszej sesji GA4 z biezacej doby.
+      u1 - doklejona pozniejsza sesja GA4 z niepriorytetowym zrodlem nie przypisuje zrodla (scenariusz bledu).
+      u2 - kontrola: zrodlo w pierwszej sesji GA4 dalej dziala.
+      u3 - sesja GA4 rozpoczeta przed polnoca: zrodlo zostaje w poprzednim dniu (granica doby).
+    model: gld_ga4__sessions_by_source
+    overrides:
+      vars:
+        ga4_own_domains: ['googlemerchandisestore.com']
+        gld_priority_sources: ['google / organic']
+        gld_homepages: ['https://shop.googlemerchandisestore.com/']
+    given:
+      - input: ref('slv_ga4__events')
+        rows:
+          - {event_key: a1, user_pseudo_id: u1, event_date: 2020-11-02, event_ts: "2020-11-02 10:00:00", event_name: page_view, session_key: u1-A, page_location: "https://shop.googlemerchandisestore.com/x"}
+          - {event_key: b1, user_pseudo_id: u1, event_date: 2020-11-02, event_ts: "2020-11-02 11:00:00", event_name: page_view, session_key: u1-B, source: bing, medium: referral, page_referrer: "https://www.bing.com/", page_location: "https://shop.googlemerchandisestore.com/y"}
+          - {event_key: c1, user_pseudo_id: u2, event_date: 2020-11-02, event_ts: "2020-11-02 10:00:00", event_name: page_view, session_key: u2-A, source: newsletter, medium: email, page_location: "https://shop.googlemerchandisestore.com/x"}
+          - {event_key: d1, user_pseudo_id: u2, event_date: 2020-11-02, event_ts: "2020-11-02 11:00:00", event_name: page_view, session_key: u2-B, source: bing, medium: referral, page_referrer: "https://www.bing.com/", page_location: "https://shop.googlemerchandisestore.com/y"}
+          - {event_key: e1, user_pseudo_id: u3, event_date: 2020-11-01, event_ts: "2020-11-01 23:50:00", event_name: page_view, session_key: u3-A, source: newsletter, medium: email, page_location: "https://shop.googlemerchandisestore.com/x"}
+          - {event_key: e2, user_pseudo_id: u3, event_date: 2020-11-02, event_ts: "2020-11-02 00:10:00", event_name: page_view, session_key: u3-A, page_location: "https://shop.googlemerchandisestore.com/y"}
+          - {event_key: e3, user_pseudo_id: u3, event_date: 2020-11-02, event_ts: "2020-11-02 09:00:00", event_name: page_view, session_key: u3-B, source: bing, medium: referral, page_referrer: "https://www.bing.com/", page_location: "https://shop.googlemerchandisestore.com/z"}
+      - input: ref('slv_ga4__transactions')
+        rows:
+          - {event_key: b1, revenue: 10.00}
+    expect:
+      rows:
+        - {session_key: u1-20201102-1, opened_by: first_event_of_day, session_source: "(not set)", ga4_session_count: 2, session_revenue: 10.00}
+        - {session_key: u2-20201102-1, opened_by: first_event_of_day, session_source: newsletter, ga4_session_count: 2, session_revenue: 0}
+        - {session_key: u3-20201101-1, opened_by: first_event_of_day, session_source: newsletter, ga4_session_count: 1, session_revenue: 0}
+        - {session_key: u3-20201102-1, opened_by: first_event_of_day, session_source: "(not set)", ga4_session_count: 2, session_revenue: 0}

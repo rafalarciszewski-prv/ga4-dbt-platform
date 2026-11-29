@@ -103,6 +103,17 @@ numbered as (
     from ordered
 ),
 
+with_first_ga4 as (
+    select
+        *,
+        -- sesja GA4, od ktorej zaczela sie sesja Time; tylko jej eventy moga dac zrodlo sesji first_event_of_day
+        first_value(ga4_session_key) over (
+            partition by user_pseudo_id, event_date, session_nr
+            order by event_ts, is_trigger desc, event_key
+        )                                                         as first_ga4_session_key
+    from numbered
+),
+
 sessions as (
     select
         user_pseudo_id,
@@ -122,18 +133,24 @@ sessions as (
             order by event_ts, is_trigger desc, event_key limit 1
         )[offset(0)]                                              as first_event,
 
-        -- sesja otwarta pierwszym eventem dnia: zrodlo jak w silver (regula B)
+        -- sesja otwarta pierwszym eventem dnia: regula B (jak w silver), ale liczona tylko na eventach pierwszej sesji GA4
+        -- z biezacej doby. Doklejone pozniejsze sesje GA4 nie przypisuja zrodla (regula z Time); sesja GA4 sprzed polnocy
+        -- nie przenosi zrodla z poprzedniego dnia (granica doby). Test: unit test w _gld_ga4__models.yml.
         coalesce(
             array_agg(
-                if(source is not null and not is_own_source and not is_direct, struct(source, medium, campaign), null)
+                if(source is not null and not is_own_source and not is_direct
+                   and ga4_session_key is not distinct from first_ga4_session_key,
+                   struct(source, medium, campaign), null)
                 ignore nulls order by event_ts, event_key limit 1
             )[safe_offset(0)],
             array_agg(
-                if(source is not null and not is_own_source, struct(source, medium, campaign), null)
+                if(source is not null and not is_own_source
+                   and ga4_session_key is not distinct from first_ga4_session_key,
+                   struct(source, medium, campaign), null)
                 ignore nulls order by event_ts, event_key limit 1
             )[safe_offset(0)]
         )                                                         as src_rule_b
-    from numbered
+    from with_first_ga4
     group by user_pseudo_id, event_date, session_nr
 ),
 
