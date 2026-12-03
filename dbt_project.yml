@@ -18,6 +18,8 @@ vars:
   gld_priority_sources: ['google / organic', 'google / cpc', 'bing / organic', '<other> / organic']
   # Strony glowne (adres bez parametrow, male litery): (direct) na stronie glownej tez otwiera sesje.
   gld_homepages: ['https://www.googlemerchandisestore.com/', 'https://shop.googlemerchandisestore.com/']
+  # Gold, atrybucja poza doba: ile dni wstecz szukac ostatniego znanego zrodla dla sesji '(not set)'.
+  gld_attribution_lookback_days: 30
 
 models:
   ga4_platform:

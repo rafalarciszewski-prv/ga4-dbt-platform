@@ -186,6 +186,47 @@ final as (
         on  t.user_pseudo_id = s.user_pseudo_id
         and t.event_date     = s.session_date
         and t.session_nr     = s.session_nr
+),
+
+-- Atrybucja poza doba (sesja 6). Sesja '(not set)' dostaje ostatnie znane zrodlo tego samego uzytkownika
+-- z wczesniejszych sesji, nie starsze niz var gld_attribution_lookback_days; '(not set)' i '(direct)' pomijane
+-- (last non-direct). session_source zostaje bez zmian - definicja sesji z Time nie zalezy od atrybucji.
+-- Sesja '(not set)' to zawsze pierwsza sesja dnia, wiec znalezione zrodlo jest z wczesniejszego dnia.
+prior_known as (
+    select
+        *,
+        last_value(
+            if(session_source not in ('(not set)', '(direct)'),
+               struct(session_source as source, session_medium as medium, session_date as session_date),
+               null)
+            ignore nulls
+        ) over (
+            partition by user_pseudo_id
+            order by session_start_ts, session_key
+            rows between unbounded preceding and 1 preceding
+        )                                                         as prev_known
+    from final
+),
+
+attributed as (
+    select
+        *,
+        coalesce(
+            session_source = '(not set)'
+            and date_diff(session_date, prev_known.session_date, day) <= {{ var('gld_attribution_lookback_days') }},
+            false
+        )                                                         as is_lookback
+    from prior_known
 )
 
-select * from final
+select
+    * except (prev_known, is_lookback),
+    case
+        when session_source != '(not set)' then 'session'
+        when is_lookback                    then 'lookback'
+        else                                     'none'
+    end                                                           as attribution_rule,
+    if(is_lookback, prev_known.source, session_source)            as attributed_source,
+    if(is_lookback, prev_known.medium, session_medium)            as attributed_medium,
+    if(is_lookback, date_diff(session_date, prev_known.session_date, day), null)  as attribution_lag_days
+from attributed
