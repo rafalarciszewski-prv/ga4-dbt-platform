@@ -19,11 +19,16 @@ models:
     description: >
       Transakcje GA4, 1 wiersz = 1 transaction_id. Deduplikacja podwojnie wyslanych eventow purchase
       (zostaje pierwszy po czasie). Przychod z parametru value - w probce ecommerce.purchase_revenue
-      jest zaokraglony do pelnych jednostek, a ecommerce.transaction_id jest pusty.
+      jest zaokraglony do pelnych jednostek. Purchase bez transaction_id (od 2020-11-10, bez kwoty,
+      zwykle z koszykiem) = osobne transakcje z kluczem 'noid-' + event_key, is_id_missing = true
+      i revenue = NULL (kwota nieznana). Odfiltrowanie ich to decyzja w gold.
     columns:
       - name: transaction_id
-        description: Identyfikator transakcji z parametru transaction_id.
+        description: Identyfikator transakcji z parametru transaction_id; gdy brak - klucz zastepczy 'noid-' + event_key.
         data_tests: [unique, not_null]
+      - name: is_id_missing
+        description: true = purchase bez transaction_id w zrodle (klucz zastepczy, revenue NULL).
+        data_tests: [not_null]
       - name: transaction_date
         data_tests: [not_null]
       - name: session_key
@@ -34,8 +39,11 @@ models:
                 to: ref('slv_ga4__sessions')
                 field: session_key
       - name: revenue
-        description: Wartosc z parametru value (NUMERIC).
-        data_tests: [not_null]
+        description: Wartosc z parametru value (NUMERIC). NULL tylko dla is_id_missing = true (kwota nieznana, nie 0).
+        data_tests:
+          - not_null:
+              config:
+                where: "not is_id_missing"
       - name: purchase_event_count
         description: Liczba eventow purchase z tym transaction_id przed deduplikacja (audyt; >1 = podwojne wyslanie).
   - name: slv_ga4__sessions
@@ -56,4 +64,26 @@ models:
       - name: session_source
         data_tests: [not_null]
       - name: session_revenue
-        data_tests: [not_null]      
+        data_tests: [not_null]
+
+unit_tests:
+  - name: slv_transactions_missing_id_not_merged
+    description: >
+      Purchase bez transaction_id nie moga sklejac sie w jeden wiersz (partition by NULL).
+      t1 - podwojnie wyslany purchase z id -> 1 transakcja, purchase_event_count = 2 (deduplikacja dziala dalej).
+      t2, t3 - dwa purchase bez id -> dwie osobne transakcje 'noid-', revenue NULL, is_id_missing = true.
+      page_view nie jest transakcja.
+    model: slv_ga4__transactions
+    given:
+      - input: ref('slv_ga4__events')
+        rows:
+          - {event_key: k1, event_name: purchase, event_date: 2020-11-10, event_ts: "2020-11-10 10:00:00", session_key: s1, transaction_id: "T1", value: 10.00}
+          - {event_key: k2, event_name: purchase, event_date: 2020-11-10, event_ts: "2020-11-10 10:00:05", session_key: s1, transaction_id: "T1", value: 10.00}
+          - {event_key: k3, event_name: purchase, event_date: 2020-11-10, event_ts: "2020-11-10 11:00:00", session_key: s2}
+          - {event_key: k4, event_name: purchase, event_date: 2020-11-11, event_ts: "2020-11-11 09:00:00", session_key: s3}
+          - {event_key: k5, event_name: page_view, event_date: 2020-11-11, event_ts: "2020-11-11 08:59:00", session_key: s3}
+    expect:
+      rows:
+        - {transaction_id: "T1", is_id_missing: false, revenue: 10.00, purchase_event_count: 2}
+        - {transaction_id: "noid-k3", is_id_missing: true, revenue: null, purchase_event_count: 1}
+        - {transaction_id: "noid-k4", is_id_missing: true, revenue: null, purchase_event_count: 1}
