@@ -229,4 +229,4 @@ select
     if(is_lookback, prev_known.source, session_source)            as attributed_source,
     if(is_lookback, prev_known.medium, session_medium)            as attributed_medium,
     if(is_lookback, date_diff(session_date, prev_known.session_date, day), null)  as attribution_lag_days
-from attributed
+from attributed
